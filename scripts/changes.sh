@@ -9,6 +9,11 @@ if [ -z "$BASE" ]; then
     exit 1
 fi
 
+if ! git merge-base --is-ancestor "$BASE" HEAD; then
+    echo "$BASE is missing or is not an ancestor of HEAD" >&2
+    exit 1
+fi
+
 export TZ=UTC
 
 COMMIT_FORMAT='%h - %ae - %s'

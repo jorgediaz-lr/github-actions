@@ -5,6 +5,12 @@ on:
   schedule:
     - cron: "0 * * * *" 
 
+concurrency:
+  group: sync-liferay-portal
+
+permissions:
+  contents: write
+
 jobs:
   sync_liferay_portal:
     runs-on: ubuntu-latest
@@ -15,22 +21,68 @@ jobs:
           repository: ${{ github.repository }}
           path: github-actions
 
+      - name: Read last checked commit
+        id: last_checked
+        run: |
+          FORK_SHA=$(gh api repos/jorgediaz-lr/liferay-portal/commits/master --jq .sha)
+          SHA=$(cat github-actions/state/liferay-portal/master 2>/dev/null | tr -d '[:space:]')
+          STATUS=invalid
+          if [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            if ! STATUS=$(gh api "repos/jorgediaz-lr/liferay-portal/compare/$SHA...$FORK_SHA?per_page=1" --jq .status 2>compare.err); then
+              cat compare.err >&2
+              grep -q "HTTP 404" compare.err
+              STATUS=missing
+            fi
+          else
+            SHA=""
+          fi
+          if [ "$STATUS" != "ahead" ] && [ "$STATUS" != "identical" ]; then
+            echo "warning=⚠️ The last checked commit ${SHA:-(empty)} is missing or not valid. Checking from $FORK_SHA instead, so earlier commits may have been skipped." >> "$GITHUB_OUTPUT"
+            SHA="$FORK_SHA"
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Checkout jorgediaz-lr/liferay-portal
         uses: actions/checkout@v3
         with:
           repository: 'jorgediaz-lr/liferay-portal'
+          ref: ${{ steps.last_checked.outputs.sha }}
           token: ${{ secrets.GITHUB_TOKEN }}
           path: liferay-portal
 
       - name: Sync and find changes
         run: |
           cd liferay-portal
-          SHA=$(git rev-parse HEAD)
           gh repo sync jorgediaz-lr/liferay-portal --source liferay/liferay-portal --branch master
-          git pull origin master
-          ../github-actions/scripts/changes.sh "$SHA" title.txt > changes.txt
+          git fetch --no-tags origin master
+          git checkout --quiet --detach FETCH_HEAD
+          ../github-actions/scripts/changes.sh "$LAST_CHECKED_SHA" title.txt > changes.txt
+          if [ -n "$WARNING" ]; then
+            printf '%s\n\n' "$WARNING" | cat - changes.txt > changes_with_warning.txt
+            mv changes_with_warning.txt changes.txt
+          fi
           if [ -s changes.txt ]; then
             gh issue create --title "$(cat title.txt)" --body "$(cat changes.txt)" --repo jorgediaz-lr/liferay-portal
           fi
         env:
           GH_TOKEN: ${{ secrets.PAT }}
+          LAST_CHECKED_SHA: ${{ steps.last_checked.outputs.sha }}
+          WARNING: ${{ steps.last_checked.outputs.warning }}
+
+      - name: Save last checked commit
+        run: |
+          SHA=$(git -C liferay-portal rev-parse HEAD)
+          cd github-actions
+          mkdir -p state/liferay-portal
+          echo "$SHA" > state/liferay-portal/master
+          git add state/liferay-portal/master
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --message "Save last checked liferay-portal commit"
+          git pull --rebase origin "$GITHUB_REF_NAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"
