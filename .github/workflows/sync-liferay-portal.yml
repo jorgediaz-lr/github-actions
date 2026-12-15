@@ -14,6 +14,7 @@ permissions:
 jobs:
   sync_liferay_portal:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v3
@@ -44,21 +45,32 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Checkout jorgediaz-lr/liferay-portal
-        uses: actions/checkout@v3
-        with:
-          repository: 'jorgediaz-lr/liferay-portal'
-          ref: ${{ steps.last_checked.outputs.sha }}
-          token: ${{ secrets.GITHUB_TOKEN }}
-          path: liferay-portal
-
-      - name: Sync and find changes
+      - name: Sync fork
+        id: sync
         run: |
-          cd liferay-portal
           gh repo sync jorgediaz-lr/liferay-portal --source liferay/liferay-portal --branch master
-          git fetch --no-tags origin master
-          git checkout --quiet --detach FETCH_HEAD
-          ../github-actions/scripts/changes.sh "$LAST_CHECKED_SHA" title.txt > changes.txt
+          SHA=$(gh api repos/jorgediaz-lr/liferay-portal/commits/master --jq .sha)
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ secrets.PAT }}
+
+      - name: Find changes
+        if: steps.sync.outputs.sha != steps.last_checked.outputs.sha
+        run: |
+          github-actions/scripts/fetch-commits.sh https://github.com/jorgediaz-lr/liferay-portal "$LAST_CHECKED_SHA" "$SHA" liferay-portal
+          cd liferay-portal
+          ../github-actions/scripts/changes.sh "$LAST_CHECKED_SHA" ../title.txt > ../changes.txt
+        env:
+          GH_TOKEN: ${{ secrets.PAT }}
+          LAST_CHECKED_SHA: ${{ steps.last_checked.outputs.sha }}
+          SHA: ${{ steps.sync.outputs.sha }}
+
+      - name: Create issue
+        run: |
+          touch changes.txt
+          if [ ! -s title.txt ]; then
+            echo "Changes" > title.txt
+          fi
           if [ -n "$WARNING" ]; then
             printf '%s\n\n' "$WARNING" | cat - changes.txt > changes_with_warning.txt
             mv changes_with_warning.txt changes.txt
@@ -68,12 +80,10 @@ jobs:
           fi
         env:
           GH_TOKEN: ${{ secrets.PAT }}
-          LAST_CHECKED_SHA: ${{ steps.last_checked.outputs.sha }}
           WARNING: ${{ steps.last_checked.outputs.warning }}
 
       - name: Save last checked commit
         run: |
-          SHA=$(git -C liferay-portal rev-parse HEAD)
           cd github-actions
           mkdir -p state/liferay-portal
           echo "$SHA" > state/liferay-portal/master
@@ -86,3 +96,5 @@ jobs:
           git commit --message "Save last checked liferay-portal commit"
           git pull --rebase origin "$GITHUB_REF_NAME"
           git push origin "HEAD:$GITHUB_REF_NAME"
+        env:
+          SHA: ${{ steps.sync.outputs.sha }}
