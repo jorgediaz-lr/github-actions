@@ -49,7 +49,8 @@ jobs:
         id: sync
         run: |
           gh repo sync jorgediaz-lr/liferay-portal --source liferay/liferay-portal --branch master
-          SHA=$(gh api repos/jorgediaz-lr/liferay-portal/commits/master --jq .sha)
+          REF=$(git ls-remote --exit-code https://github.com/jorgediaz-lr/liferay-portal refs/heads/master)
+          SHA=${REF%%[[:space:]]*}
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ secrets.PAT }}
